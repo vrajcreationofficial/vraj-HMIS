@@ -1717,7 +1717,7 @@
     return new Blob(chunks,{type:"application/pdf"});
   }
   async function buildProductionReportPdf(kind,period,rows,recipient){
-    const token=state.token,admin=state.user?.fullName||"Vraj Creation",pages=[],pageSize=6;let missing=0;
+    const token=state.token,admin=state.user?.fullName||state.user?.name||"Vraj Creation",designation=String(state.user?.designation||"").trim(),pages=[],pageSize=6;let missing=0;
     const logo=await readImage(REPORT_LOGO_FALLBACK).catch(()=>readImage(CFG.LOGO_PATH));
     let signature=null;
     try{const r=await apiPost("getAdminSignature");if(r.data?.dataUrl)signature=await readImage(r.data.dataUrl);}catch{}
@@ -1735,11 +1735,11 @@
       const text=(v,x,y,size=22,color=ink,bold=false,align="left")=>{ctx.font=(bold?"700 ":"400 ")+size+"px Arial, sans-serif";ctx.fillStyle=color;ctx.textAlign=align;ctx.textBaseline="top";ctx.fillText(String(v??""),x,y);};
       const box=(x,y,w,h,fill="#fff")=>{ctx.fillStyle=fill;ctx.fillRect(x,y,w,h);ctx.strokeStyle=line;ctx.lineWidth=1.5;ctx.strokeRect(x,y,w,h);};
       const fit=(im,x,y,w,h)=>{const k=Math.min(w/im.width,h/im.height);ctx.drawImage(im,x+(w-im.width*k)/2,y+(h-im.height*k)/2,im.width*k,im.height*k);};
-      const wrap=(value,x,y,w,max,size=20,bold=false,color=ink)=>{
+      const wrap=(value,x,y,w,max,size=20,bold=false,color=ink,align="left")=>{
         ctx.font=(bold?"700 ":"400 ")+size+"px Arial, sans-serif";const chars=Array.from(String(value||"-"));let current="",lines=[];
         for(const c of chars){if(current&&ctx.measureText(current+c).width>w){lines.push(current);current=c;}else current+=c;}if(current)lines.push(current);
         if(lines.length>max){lines=lines.slice(0,max);let last=lines[max-1];while(last&&ctx.measureText(last+"…").width>w)last=last.slice(0,-1);lines[max-1]=last+"…";}
-        lines.forEach((v,i)=>text(v,x,y+i*(size+5),size,color,bold));
+        lines.forEach((v,i)=>text(v,x,y+i*(size+5),size,color,bold,align));
       };
       fit(logo,60,30,118,118);
       text("VRAJ CREATION",1180,48,40,green,true,"right");text(reportTitle(kind).toUpperCase(),1180,101,23,gold,true,"right");
@@ -1767,7 +1767,8 @@
       text("All amounts in INR. Quantity and rate as recorded on original indent.",60,1474,18);text("Not a tax invoice or payment statement.",60,1503,18);
       if(signature)fit(signature,895,1473,245,84);
       ctx.strokeStyle=green;ctx.beginPath();ctx.moveTo(865,1574);ctx.lineTo(1180,1574);ctx.stroke();
-      text("Authorized Admin",1022,1583,20,green,true,"center");wrap(admin,880,1613,290,2,18);
+      wrap(admin,1022,1583,300,2,20,true,green,"center");
+      if(designation)wrap(designation,1022,1632,300,2,17,false,ink,"center");
       ctx.fillStyle=line;ctx.fillRect(60,1675,1120,2);
       text("Vraj Creation • Production report",60,1690,18);text("Page "+(Math.floor(start/pageSize)+1)+" / "+Math.ceil(rows.length/pageSize),1180,1690,18,ink,false,"right");
       try{pages.push(canvas.toDataURL("image/jpeg",0.82));}
@@ -1896,6 +1897,10 @@
       }
       if(state.user?.userId!==printingUser) return;
       if(!/^data:image\/(jpeg|png|webp);base64,/.test(signature)) signature="";
+      // Use the original issuer's registered name/designation stored with each indent.
+      // For legacy records, only fall back to the signed-in profile if it is the same issuer.
+      const issuerName=ind=>String(ind.adminName||(ind.adminId===printingUser?state.user.fullName||state.user.name:"")||"Vraj Creation").trim();
+      const issuerDesignation=ind=>String(ind.adminDesignation||(ind.adminId===printingUser?state.user.designation:"")||"").trim();
       const html = indents.map(ind => `
       <div class="a4-page branded-print-page">
         <img class="print-watermark" src="${REPORT_LOGO_FALLBACK}" alt="" aria-hidden="true" />
@@ -1942,8 +1947,8 @@
           <div class="pdf-signature">
             ${signature && ind.adminId===printingUser ? `<img class="pdf-signature-image" src="${esc(signature)}" alt="Admin signature" />` : '<div class="pdf-signature-space"></div>'}
             <div class="pdf-signature-line"></div>
-            <strong>Authorized Admin Signature</strong>
-            <span>${esc(ind.adminName || "Vraj Creation")}</span>
+            <strong style="max-width:100%;overflow-wrap:anywhere;">${esc(issuerName(ind))}</strong>
+            ${issuerDesignation(ind)?`<span style="max-width:100%;overflow-wrap:anywhere;">${esc(issuerDesignation(ind))}</span>`:""}
           </div>
         </div>
         <div class="pdf-footer">
