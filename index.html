@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vraj Creation – Supplier &amp; Indent Management System</title>
+  <meta name="description" content="Internal Supplier and Indent Management System for Vraj Creation." />
+  <link rel="icon" type="image/webp" href="./assets/vraj-home-decor.webp" />
+  <link rel="preload" href="./assets/vraj-home-decor.webp" as="image" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link href="https://cdn.jsdelivr.net/npm/remixicon@4.3.0/fonts/remixicon.css" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css?v=vraj-responsive-11" />
+  <link rel="preconnect" href="https://script.google.com" />
+  <link rel="preconnect" href="https://script.googleusercontent.com" />
+  <link rel="preload" as="script" href="./app.js?v=vraj-responsive-11" />
+</head>
+<body>
+  <!-- Initial Loading Overlay -->
+  <div id="app-loader" class="app-loader" role="status" aria-live="polite">
+    <div class="loader-card">
+      <img src="./assets/vraj-home-decor.webp" alt="Vraj Creation Logo" class="loader-logo" width="96" height="96" fetchpriority="high" />
+      <div class="spinner" aria-hidden="true"></div>
+      <h2 class="loader-title">Vraj Creation</h2>
+      <p id="loader-subtitle" class="loader-subtitle">Initializing Supplier &amp; Indent Management System...</p>
+    </div>
+  </div>
+
+  <!-- JavaScript Disabled Fallback -->
+  <noscript>
+    <div class="noscript-banner">
+      <h2>JavaScript Required</h2>
+      <p>The Vraj Creation Supplier &amp; Indent Management System requires JavaScript to run. Please enable JavaScript in your browser settings and reload the page.</p>
+    </div>
+  </noscript>
+
+  <!-- Fatal Error Fallback -->
+  <div id="fatal-error" class="fatal-error hidden" role="alert">
+    <div class="fatal-card">
+      <i class="ri-error-warning-line fatal-icon"></i>
+      <h2>Unable to Start Application</h2>
+      <p id="fatal-error-message">A script error occurred while loading the application. Please refresh the page.</p>
+      <button type="button" class="btn btn-primary" onclick="location.reload()">
+        <i class="ri-refresh-line"></i> Reload Page
+      </button>
+    </div>
+  </div>
+
+  <!-- AUTH VIEW (Compact Centered Card - No Split Screen) -->
+  <main id="auth-view" class="auth-view hidden">
+    <div class="auth-card">
+      <div class="auth-brand">
+        <img src="./assets/vraj-home-decor.webp" alt="Vraj Creation Logo" class="auth-logo" width="100" height="100" decoding="async" />
+        <h1>Vraj Creation</h1>
+        <p class="auth-subtitle">Supplier &amp; Indent Management</p>
+        <div id="api-status-pill" class="api-status-pill checking">
+          <span class="dot"></span>
+          <span id="api-status-text">Checking server...</span>
+        </div>
+      </div>
+
+      <!-- Sign In Form -->
+      <form id="login-form" class="auth-form" autocomplete="on" novalidate>
+        <div class="form-group">
+          <label for="login-email">Email Address</label>
+          <div class="input-icon-wrap">
+            <i class="ri-mail-line"></i>
+            <input type="email" id="login-email" name="email" placeholder="Enter your email" required autocomplete="email" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="login-password">Password</label>
+          <div class="input-icon-wrap">
+            <i class="ri-lock-2-line"></i>
+            <input type="password" id="login-password" name="password" placeholder="Enter your password" required autocomplete="current-password" />
+            <button type="button" class="icon-btn toggle-pw" data-target="login-password" aria-label="Show or hide password">
+              <i class="ri-eye-line"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="forgot-row"><button type="button" id="forgot-password-btn" class="auth-link">Forgot password?</button></div>
+        <button type="submit" id="login-submit-btn" class="btn btn-primary btn-block">
+          <i class="ri-login-box-line"></i> Sign In
+        </button>
+      </form>
+
+      <!-- Registration Triggers (Always Visible Regardless of API State) -->
+      <div class="auth-divider"><span>New User Registration</span></div>
+      <div class="auth-register-actions">
+        <button type="button" id="open-admin-reg-btn" class="btn btn-outline btn-block">
+          <i class="ri-shield-user-line"></i> Register as Admin
+        </button>
+        <button type="button" id="open-supplier-reg-btn" class="btn btn-gold-outline btn-block">
+          <i class="ri-store-2-line"></i> Register as Supplier
+        </button>
+      </div>
+    </div>
+  </main>
+
+  <!-- APP SHELL (Dashboard for Admin / Supplier / Painter / Packer) -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Mobile Backdrop -->
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+
+    <!-- Sidebar Navigation -->
+    <aside id="sidebar" class="sidebar" aria-label="Primary Navigation">
+      <div class="sidebar-header">
+        <img src="./assets/vraj-home-decor.webp" alt="Vraj Creation" class="sidebar-logo" width="56" height="56" decoding="async" />
+        <div class="sidebar-brand-text">
+          <strong>Vraj Creation</strong>
+          <small id="sidebar-role-badge">Portal</small>
+        </div>
+        <button type="button" id="sidebar-close-btn" class="icon-btn mobile-only" aria-label="Close sidebar">
+          <i class="ri-close-line"></i>
+        </button>
+      </div>
+
+      <nav id="sidebar-nav" class="sidebar-nav"></nav>
+
+      <div class="sidebar-footer">
+        <button type="button" id="sidebar-logout-btn" class="nav-item nav-logout">
+          <i class="ri-logout-box-r-line"></i>
+          <span>Logout</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Content Column -->
+    <div class="main-column">
+      <!-- Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="sidebar-toggle-btn" class="icon-btn" aria-controls="sidebar" aria-expanded="true" aria-label="Toggle navigation sidebar">
+            <i class="ri-menu-2-line"></i>
+          </button>
+          <h2 id="page-title" class="page-title">Dashboard</h2>
+        </div>
+
+        <div class="topbar-right">
+          <button type="button" id="topbar-notif-btn" class="icon-btn badge-btn" aria-label="Notifications" title="Notifications">
+            <i class="ri-notification-3-line"></i>
+            <span id="notif-badge" class="badge-count hidden">0</span>
+          </button>
+          <button type="button" id="topbar-profile-btn" class="user-chip" aria-label="Profile">
+            <span class="user-avatar" id="topbar-avatar">VC</span>
+            <span class="user-meta">
+              <strong id="topbar-user-name">User</strong>
+              <small id="topbar-user-role">Role</small>
+            </span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Dynamic Page Container -->
+      <main id="page-content" class="page-content" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <!-- Reusable Modal Root -->
+  <div id="modal-root" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div id="modal-dialog" class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-title">Modal</h3>
+        <button type="button" id="modal-close-btn" class="icon-btn" aria-label="Close dialog">
+          <i class="ri-close-line"></i>
+        </button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-footer" class="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Image Preview Lightbox -->
+  <div id="lightbox-overlay" class="lightbox-overlay hidden" role="dialog" aria-modal="true" aria-label="Image preview">
+    <button type="button" id="lightbox-close-btn" class="lightbox-close" aria-label="Close image preview">
+      <i class="ri-close-line"></i>
+    </button>
+    <div class="lightbox-content">
+      <img id="lightbox-img" src="" alt="Full-size preview" />
+      <p id="lightbox-caption" class="lightbox-caption"></p>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <!-- Printable A4 Container (Used for PDF / Print) -->
+  <div id="print-area" class="print-area"></div>
+
+  <!-- Scripts -->
+  <script src="./config.js?v=vraj-responsive-11"></script>
+  <script src="./app.js?v=vraj-responsive-11"></script>
+</body>
+</html>
