@@ -6,7 +6,7 @@
   "use strict";
 
   const CFG = window.VRAJ_CONFIG || {};
-  const FRONTEND_BUILD="supplier-v2-report-pdf-8";
+  const FRONTEND_BUILD="supplier-v2-profile-photo-13";
   const API_URL = CFG.API_URL || "";
   
 
@@ -96,7 +96,10 @@
     setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 220); }, duration);
   }
 
+  let modalCleanup=null;
+  function disposeModal(){const cleanup=modalCleanup;modalCleanup=null;if(cleanup)cleanup();}
   function openModal(title, bodyHtml, footerHtml = "", large = false) {
+    disposeModal();
     $("#modal-close-btn").onclick = closeModal;
     $("#modal-title").textContent = title;
     $("#modal-body").innerHTML = bodyHtml;
@@ -106,6 +109,7 @@
   }
 
   function closeModal() {
+    disposeModal();
     $("#modal-root").classList.add("hidden");
     $("#modal-body").innerHTML = "";
     $("#modal-footer").innerHTML = "";
@@ -327,7 +331,10 @@
     primePortal(portal);
     const token=state.token;
     navigate("dashboard").then(()=>{
-      if(state.token!==token||state.user?.role!=="admin")return;
+      if(state.token!==token)return;
+      const avatarId=state.user?.profilePhotoFileId;
+      if(avatarId){const avatarLoad=()=>{if(state.token!==token||state.user?.profilePhotoFileId!==avatarId||document.hidden)return;void photoData({fileId:avatarId}).then(src=>{if(state.token===token&&state.user?.profilePhotoFileId===avatarId)showOwnAvatar(src);}).catch(()=>{});};if(typeof requestIdleCallback==="function")requestIdleCallback(avatarLoad,{timeout:1800});else setTimeout(avatarLoad,500);}
+      if(state.user?.role!=="admin")return;
       const warm=()=>{if(state.token===token&&state.user?.role==="admin"&&!document.hidden)void apiPost("getIndents",{}).catch(()=>{});};
       if(typeof requestIdleCallback==="function")requestIdleCallback(warm,{timeout:1200});else setTimeout(warm,250);
     });
@@ -421,10 +428,97 @@
     render();
   }
 
-  function openAdminRegistrationModal() {
-    let stream = null;
-    let capturedPhoto = "";
+  // Dedicated profile photo selector: native live video, mobile camera, or an independent gallery input.
+  const validProfilePhoto=src=>typeof src==="string"&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(src)&&src.length<=2800000;
+  function profilePhotoPickerMarkup(id){
+    return `<div class="camera-box profile-photo-picker" id="${id}-picker">
+      <video id="${id}-video" class="camera-video hidden" autoplay muted playsinline></video>
+      <img id="${id}-preview" class="camera-preview-img hidden" alt="Selected profile photo">
+      <div class="photo-picker-placeholder" id="${id}-placeholder"><i class="ri-user-line"></i><span>Take or select a photo</span></div>
+      <div class="camera-actions">
+        <button type="button" id="${id}-open-cam" class="btn btn-outline btn-sm"><i class="ri-camera-line"></i> Open Camera</button>
+        <button type="button" id="${id}-capture" class="btn btn-primary btn-sm hidden" disabled><i class="ri-camera-lens-line"></i> Capture Photo</button>
+        <button type="button" id="${id}-cancel-cam" class="btn btn-ghost btn-sm hidden">Stop Camera</button>
+        <button type="button" id="${id}-mobile-btn" class="btn btn-outline btn-sm"><i class="ri-camera-line"></i> Mobile Camera</button>
+        <button type="button" id="${id}-gallery-btn" class="btn btn-gold-outline btn-sm"><i class="ri-image-add-line"></i> Gallery / File</button>
+        <input type="file" id="${id}-mobile-file" accept="image/*" capture="user" hidden>
+        <input type="file" id="${id}-gallery-file" accept="image/*" hidden>
+      </div>
+      <p class="photo-picker-status" id="${id}-status" role="status" aria-live="polite">Use camera or select a photo from your device.</p>
+    </div>`;
+  }
+  function encodeProfileImage(source,width,height){
+    if(!width||!height)throw new Error("Photo not ready. Please retry.");
+    const scale=Math.min(1,960/Math.max(width,height)),canvas=document.createElement("canvas");
+    canvas.width=Math.max(1,Math.round(width*scale));canvas.height=Math.max(1,Math.round(height*scale));
+    const ctx=canvas.getContext("2d");if(!ctx)throw new Error("Image processing unavailable.");
+    ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(source,0,0,canvas.width,canvas.height);
+    let data=canvas.toDataURL("image/webp",0.76);
+    if(!data.startsWith("data:image/webp"))data=canvas.toDataURL("image/jpeg",0.76);
+    if(!validProfilePhoto(data))throw new Error("Unable to prepare photo. Choose another image.");
+    return data;
+  }
+  async function readProfileImage(file){
+    if(!file||file.size===0)throw new Error("Choose a photo first.");
+    if(file.type&&!file.type.startsWith("image/"))throw new Error("Choose an image file.");
+    if(file.size>20*1024*1024)throw new Error("Choose a photo under 20 MB.");
+    const url=URL.createObjectURL(file);
+    try{
+      const img=new Image();
+      await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(new Error("This image format cannot be opened. Choose JPEG, PNG or WebP."));img.src=url;});
+      return encodeProfileImage(img,img.naturalWidth,img.naturalHeight);
+    }finally{URL.revokeObjectURL(url);}
+  }
+  function bindProfilePhotoPicker(id,submit,onChange){
+    const get=key=>$("#"+id+"-"+key);
+    const root=get("picker"),video=get("video"),preview=get("preview"),placeholder=get("placeholder"),status=get("status"),
+      capture=get("capture"),stop=get("cancel-cam"),open=get("open-cam"),mobile=get("mobile-file"),gallery=get("gallery-file");
+    let stream=null,revision=0,closed=false,busy=false,locked=false,photo="";
+    const active=()=>!closed&&root.isConnected;
+    const sync=()=>{if(active())submit.disabled=locked||busy||!photo;};
+    const setLocked=value=>{locked=Boolean(value);if(!active())return;for(const el of [open,capture,stop,get("mobile-btn"),get("gallery-btn"),mobile,gallery])el.disabled=locked;if(!locked){capture.disabled=!stream||video.readyState<2;open.disabled=!!stream;}sync();};
+    const message=(text,error=false)=>{if(active()){status.textContent=text;status.classList.toggle("photo-picker-error",error);}};
+    const stopStream=()=>{if(stream){stream.getTracks().forEach(track=>track.stop());stream=null;}video.srcObject=null;video.classList.add("hidden");capture.classList.add("hidden");stop.classList.add("hidden");capture.disabled=true;open.disabled=false;};
+    const setPhoto=data=>{photo=data;preview.src=data;preview.classList.remove("hidden");placeholder.classList.add("hidden");message("Photo ready. You can replace it or continue.");onChange?.(data);};
+    const restore=()=>{preview.classList.toggle("hidden",!photo);placeholder.classList.toggle("hidden",!!photo);};
+    const cancelCamera=()=>{revision++;stopStream();busy=false;restore();sync();message(photo?"Photo ready.":"Camera closed. Choose a photo.");};
+    stop.onclick=cancelCamera;
+    open.onclick=async()=>{
+      if(locked)return;const n=++revision;stopStream();busy=true;sync();
+      if(!navigator.mediaDevices?.getUserMedia){busy=false;sync();message("Live camera unavailable here. Use Mobile Camera or Gallery / File.",true);return;}
+      preview.classList.add("hidden");placeholder.classList.add("hidden");open.disabled=true;stop.classList.remove("hidden");message("Allow camera access…");
+      try{
+        const next=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"user"},width:{ideal:960},height:{ideal:960}},audio:false});
+        if(!active()||n!==revision){next.getTracks().forEach(t=>t.stop());return;}
+        stream=next;video.srcObject=stream;video.muted=true;video.classList.remove("hidden");capture.classList.remove("hidden");
+        const ready=()=>{if(active()&&n===revision&&video.readyState>=2&&video.videoWidth&&video.videoHeight){capture.disabled=false;message("Camera ready. Capture your photo.");}};
+        video.onloadeddata=ready;video.oncanplay=ready;
+        await video.play();ready();
+      }catch(e){if(active()&&n===revision){stopStream();busy=false;restore();sync();message("Camera unavailable or permission denied. Use Mobile Camera or Gallery / File.",true);}}
+    };
+    capture.onclick=()=>{
+      if(locked)return;
+      if(!active()||!stream||video.readyState<2||!video.videoWidth||!video.videoHeight){message("Wait for the camera preview before capturing.",true);return;}
+      try{const data=encodeProfileImage(video,video.videoWidth,video.videoHeight);revision++;stopStream();setPhoto(data);busy=false;sync();}
+      catch(e){message(e.message,true);}
+    };
+    const choose=async input=>{
+      const file=input.files?.[0];input.value="";if(!file||locked)return;
+      const n=++revision;stopStream();restore();busy=true;sync();message("Preparing photo…");
+      try{const data=await readProfileImage(file);if(active()&&n===revision)setPhoto(data);}
+      catch(e){if(active()&&n===revision)message(e.message,true);}
+      finally{if(active()&&n===revision){busy=false;sync();}}
+    };
+    get("mobile-btn").onclick=()=>mobile.click();
+    get("gallery-btn").onclick=()=>gallery.click();
+    mobile.onchange=()=>choose(mobile);gallery.onchange=()=>choose(gallery);
+    const cleanup=()=>{closed=true;revision++;stopStream();};
+    modalCleanup=cleanup;
+    sync();
+    return {get photo(){return photo;},get busy(){return busy||locked;},cleanup,sync,setLocked,root};
+  }
 
+  function openAdminRegistrationModal() {
     const body = `
       <form id="admin-reg-form" novalidate>
         <div class="form-grid">
@@ -436,20 +530,8 @@
           <div class="form-group"><label>Password <span class="req">*</span></label><input type="password" id="ar-pw" minlength="8" required /></div>
           <div class="form-group"><label>Confirm Password <span class="req">*</span></label><input type="password" id="ar-cpw" minlength="8" required /></div>
           <div class="form-group col-span-2">
-            <label>Live Profile Photo <span class="req">*</span></label>
-            <div class="camera-box">
-              <video id="ar-video" class="camera-video hidden" autoplay playsinline></video>
-              <img id="ar-preview" class="camera-preview-img hidden" alt="Captured profile photo" />
-              <div class="camera-actions">
-                <button type="button" id="ar-open-cam" class="btn btn-outline btn-sm"><i class="ri-camera-line"></i> Open Camera</button>
-                <button type="button" id="ar-capture" class="btn btn-primary btn-sm hidden"><i class="ri-camera-lens-line"></i> Capture Photo</button>
-                <button type="button" id="ar-retake" class="btn btn-ghost btn-sm hidden"><i class="ri-refresh-line"></i> Retake Photo</button>
-                <label class="btn btn-gold-outline btn-sm" style="margin:0;cursor:pointer;">
-                  <i class="ri-upload-2-line"></i> Mobile Camera / File
-                  <input type="file" id="ar-file-fallback" accept="image/*" capture="user" class="hidden" />
-                </label>
-              </div>
-            </div>
+            <label>Profile Photo <span class="req">*</span></label>
+            ${profilePhotoPickerMarkup("ar")}
           </div>
         </div>
         <p style="font-size:12px;color:var(--text-muted);margin:6px 0 0;">New Admin accounts remain pending until approved by an authorized administrator (or the Google Sheet owner for the first Admin).</p>
@@ -462,60 +544,9 @@
     openModal("Register as Admin", body, footer, true);
     bindEmailValidation($("#ar-email"));
 
-    const stopCam = () => { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } };
-    $("#ar-cancel").onclick = () => { stopCam(); closeModal(); };
-    $("#modal-close-btn").onclick = () => { stopCam(); closeModal(); };
-
-    $("#ar-open-cam").onclick = async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user" }, audio: false });
-        const v = $("#ar-video");
-        v.srcObject = stream;
-        v.classList.remove("hidden");
-        $("#ar-preview").classList.add("hidden");
-        $("#ar-capture").classList.remove("hidden");
-        $("#ar-retake").classList.add("hidden");
-      } catch (e) {
-        toast("Camera unavailable. Please use Mobile Camera / File button.", "warning");
-      }
-    };
-
-    $("#ar-capture").onclick = () => {
-      const v = $("#ar-video");
-      const c = document.createElement("canvas");
-      c.width = v.videoWidth || 640; c.height = v.videoHeight || 480;
-      c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
-      capturedPhoto = c.toDataURL("image/webp", 0.8);
-      if (!capturedPhoto.startsWith("data:image/webp")) capturedPhoto = c.toDataURL("image/jpeg", 0.8);
-      stopCam();
-      v.classList.add("hidden");
-      $("#ar-preview").src = capturedPhoto;
-      $("#ar-preview").classList.remove("hidden");
-      $("#ar-capture").classList.add("hidden");
-      $("#ar-retake").classList.remove("hidden");
-    };
-
-    $("#ar-retake").onclick = () => {
-      capturedPhoto = "";
-      $("#ar-preview").classList.add("hidden");
-      $("#ar-retake").classList.add("hidden");
-      $("#ar-open-cam").click();
-    };
-
-    $("#ar-file-fallback").onchange = async (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      try {
-        capturedPhoto = await compressImageFile(file);
-        stopCam();
-        $("#ar-video").classList.add("hidden");
-        $("#ar-capture").classList.add("hidden");
-        $("#ar-preview").src = capturedPhoto;
-        $("#ar-preview").classList.remove("hidden");
-        $("#ar-retake").classList.remove("hidden");
-      } catch (err) { toast(err.message, "error"); }
-    };
-
+    const btn=$("#ar-submit"),picker=bindProfilePhotoPicker("ar",btn);
+    $("#ar-cancel").onclick=closeModal;
+    $("#admin-reg-form").onsubmit=e=>{e.preventDefault();if(!btn.disabled)btn.click();};
     $("#ar-submit").onclick = async () => {
       const fullName = $("#ar-name").value.trim();
       const email = $("#ar-email").value.trim();
@@ -528,19 +559,19 @@
       if (!fullName || !email || !mobile || !designation || !address || !password) return toast("Please fill all required fields.", "error");
       if (password !== confirmPassword) return toast("Passwords do not match.", "error");
       if (password.length < 8) return toast("Password must be at least 8 characters.", "error");
-      if (!capturedPhoto) return toast("Please capture or upload a live profile photo.", "error");
+      if (picker.busy||!picker.photo) return toast("Please capture or select a profile photo.", "error");
       const btn = $("#ar-submit");
-      btn.disabled = true;
+      picker.setLocked(true);
       try {
-        const res = await apiPost("registerAdmin", { fullName, email, mobile, designation, address, password, photoDataUrl: capturedPhoto });
+        const res = await apiPost("registerAdmin", { fullName, email, mobile, designation, address, password, photoDataUrl: picker.photo });
         if (res.success) {
-          stopCam(); closeModal();
+          if(picker.root.isConnected)closeModal();
           toast(res.message || "Registration Successful! Awaiting approval.", "success", 5000);
         } else {
           toast(res.message || "Registration failed.", "error");
         }
       } catch (err) { toast(err.message, "error"); }
-      finally { btn.disabled = false; }
+      finally { picker.setLocked(false); }
     };
   }
 
@@ -1820,9 +1851,51 @@
       </tbody></table></div></div>`;
   }
 
+  function showOwnAvatar(src){
+    if(!validProfilePhoto(src))return;
+    const avatar=$("#topbar-avatar");if(!avatar)return;
+    const img=document.createElement("img");img.src=src;img.alt="Your profile photo";avatar.replaceChildren(img);
+  }
+  function setProfilePhotoPreview(src){
+    const img=$("#my-profile-img"),placeholder=$("#my-profile-placeholder"),view=$("#profile-photo");
+    if(!img||!placeholder||!view)return;
+    img.onerror=()=>{img.hidden=true;placeholder.hidden=false;placeholder.textContent="Photo unavailable. You can update it.";view.disabled=true;};
+    if(src)img.src=src;else img.removeAttribute("src");img.hidden=!src;placeholder.hidden=!!src;view.disabled=!src;
+    if(src){view.onclick=()=>openLightbox(src,"Profile photo");showOwnAvatar(src);}
+  }
+  function loadMyProfilePhoto(){
+    const u=state.user,token=state.token,id=u?.profilePhotoFileId;
+    const img=$("#my-profile-img"),placeholder=$("#my-profile-placeholder");
+    if(!id||!img||!placeholder)return;
+    placeholder.textContent="Loading photo…";
+    photoData({fileId:id},true).then(src=>{if(state.token===token&&state.user?.profilePhotoFileId===id&&img.isConnected)setProfilePhotoPreview(src);})
+      .catch(()=>{if(state.token===token&&state.user?.profilePhotoFileId===id&&img.isConnected)placeholder.textContent="Photo unavailable. You can update it.";});
+  }
+  function openProfilePhotoEditor(){
+    const token=state.token,userId=state.user?.userId;if(!userId)return;
+    openModal("Edit Profile Photo",profilePhotoPickerMarkup("pp"),'<button type="button" class="btn btn-ghost" id="pp-cancel">Cancel</button><button type="button" class="btn btn-primary" id="pp-save">Save Photo</button>');
+    const save=$("#pp-save"),picker=bindProfilePhotoPicker("pp",save);
+    $("#pp-cancel").onclick=closeModal;
+    save.onclick=async()=>{
+      if(!picker.photo||picker.busy||state.token!==token)return;
+      picker.setLocked(true);const src=picker.photo;save.textContent="Saving…";
+      try{
+        const result=await apiPost("updateProfilePhoto",{photoDataUrl:src});
+        if(!result.success||!result.data?.profilePhotoFileId)throw new Error(result.message||"Profile photo could not be saved.");
+        if(state.token!==token||state.user?.userId!==userId)return;
+        state.user.profilePhotoFileId=result.data.profilePhotoFileId;
+        setProfilePhotoPreview(src);showOwnAvatar(src);
+        if(picker.root.isConnected)closeModal();
+        toast(result.message||"Profile photo updated.");
+      }catch(e){if(state.token===token&&picker.root.isConnected)toast(e.message,"error");}
+      finally{save.textContent="Save Photo";picker.setLocked(false);}
+    };
+  }
   function renderProfile() {
     const u = state.user;
     $("#page-content").innerHTML = `<div class="card"><h3 class="card-title" style="margin-bottom:12px;"><i class="ri-user-3-line"></i> My Profile</h3>
+      <div class="my-profile-picture"><div class="my-profile-image"><img id="my-profile-img" alt="Your profile photo" hidden><span id="my-profile-placeholder">No profile photo</span></div>
+        <div class="my-profile-photo-actions"><button type="button" class="btn btn-outline" id="profile-photo" disabled>View Photo</button><button type="button" class="btn btn-primary" id="profile-edit-photo"><i class="ri-camera-line"></i> Edit Profile Photo</button></div></div>
       <div class="form-grid">
         <div><strong>Name:</strong> ${esc(u.fullName)}</div>
         <div><strong>Email:</strong> ${esc(u.email)}</div>
@@ -1830,7 +1903,7 @@
         <div><strong>${u.role === "admin" ? "Designation" : "Category"}:</strong> ${esc(u.designation || u.category || "-")}</div>
         <div><strong>Mobile / WhatsApp:</strong> ${esc(u.mobile || u.whatsapp || "-")}</div>
         <div><strong>Status:</strong> <span class="status-badge st-green">${esc(u.status)}</span></div>
-      </div><div class="toolbar" style="margin-top:18px;"><button class="btn btn-outline" id="profile-password"><i class="ri-lock-line"></i> Change Password</button>${u.profilePhotoFileId ? '<button class="btn btn-outline" id="profile-photo">View Profile Photo</button>' : ""}</div></div>`;
+      </div><div class="toolbar" style="margin-top:18px;"><button class="btn btn-outline" id="profile-password"><i class="ri-lock-line"></i> Change Password</button></div></div>`;
     if(u.role==="admin") {
       $("#page-content").insertAdjacentHTML("beforeend",`
         <section class="card signature-card">
@@ -1854,7 +1927,7 @@
       save.onclick=async()=>{if(!candidate)return;save.disabled=true;remove.disabled=true;try{const r=await apiPost("saveAdminSignature",{dataUrl:candidate});if(!r.success)throw new Error(r.message);configured=true;candidate="";file.value="";remove.disabled=false;toast(r.message);}catch(e){toast(e.message,"error");save.disabled=false;remove.disabled=!configured;}};
       remove.onclick=async()=>{remove.disabled=true;save.disabled=true;try{const r=await apiPost("removeAdminSignature");if(!r.success)throw new Error(r.message);configured=false;candidate="";file.value="";display("","No signature saved.");toast(r.message);}catch(e){toast(e.message,"error");remove.disabled=!configured;save.disabled=!candidate;}};
     }
-    if($("#profile-photo")) $("#profile-photo").onclick=async()=>{try{const r=await apiPost("getPhoto",{fileId:u.profilePhotoFileId});openLightbox(r.data.dataUrl,"Profile photo");}catch(e){toast(e.message,"error");}};
+    $("#profile-edit-photo").onclick=openProfilePhotoEditor;loadMyProfilePhoto();
     $("#profile-password").onclick=()=>{
       openModal("Change password",'<div class="form-group"><label>Current Password</label><input type="password" id="pw-current" autocomplete="current-password"></div><div class="form-group"><label>New Password (minimum 8 characters)</label><input type="password" id="pw-new" autocomplete="new-password"></div><div class="form-group"><label>Confirm New Password</label><input type="password" id="pw-confirm" autocomplete="new-password"></div>','<button class="btn btn-primary" id="pw-save">Update Password</button>');
       $("#pw-save").onclick=async()=>{const currentPassword=$("#pw-current").value,newPassword=$("#pw-new").value;
@@ -1968,6 +2041,7 @@
   // ---------- Event Bindings & Bootstrap ----------
   function initEvents() {
     $("#modal-close-btn").onclick = closeModal;
+    window.addEventListener("pagehide",()=>{if(modalCleanup)closeModal();});
     $("#lightbox-close-btn").onclick = () => $("#lightbox-overlay").classList.add("hidden");
     $("#lightbox-overlay").onclick = (e) => { if (e.target.id === "lightbox-overlay") $("#lightbox-overlay").classList.add("hidden"); };
     $("#open-admin-reg-btn").onclick = openAdminRegistrationModal;
