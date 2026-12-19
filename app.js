@@ -6,7 +6,7 @@
   "use strict";
 
   const CFG = window.VRAJ_CONFIG || {};
-  const FRONTEND_BUILD="supplier-v2-profile-photo-13";
+  const FRONTEND_BUILD="supplier-v2-issuer-signature-14";
   const API_URL = CFG.API_URL || "";
   
 
@@ -1230,9 +1230,10 @@
       <button class="btn btn-sm btn-warning" id="md-reject"><i class="ri-close-circle-line"></i> Reject / Return</button>
       <button class="btn btn-sm btn-success" id="md-approve"><i class="ri-checkbox-circle-line"></i> Approve</button>
       <button class="btn btn-sm btn-primary" id="md-forward"><i class="ri-share-forward-line"></i> Assign Next</button>
-    ` : `<button class="btn btn-sm btn-ghost" onclick="document.getElementById('modal-close-btn').click()">Close</button>`;
+    ` : `<button class="btn btn-sm btn-outline" id="md-print"><i class="ri-printer-line"></i> PDF / Print</button><button class="btn btn-sm btn-ghost" onclick="document.getElementById('modal-close-btn').click()">Close</button>`;
 
     openModal(`Indent ${ind.indentId}`, body, footer, true);
+    $("#md-print").onclick=()=>printIndentBills([ind]);
     // Load visible references and submissions in a small queue; avoid many
     // simultaneous Apps Script requests and preserve authorized Drive access.
     const photoButtons=$$(".private-photo",$("#modal-body")).filter(btn=>btn.dataset.file);
@@ -1282,7 +1283,6 @@
         };
       }
       $("#md-approve").hidden = !reviewable; $("#md-reject").hidden = !reviewable; $("#md-forward").hidden = !forwardable;
-      $("#md-print").onclick = () => printIndentBills([ind]);
       $("#md-whatsapp").onclick=()=>shareIndentWhatsApp(ind,$("#md-whatsapp"));
       $("#md-approve").onclick = () => confirmDialog("Are you sure you want to approve this indent?", async () => {
         const r = await apiPost("approveSubmission", { indentId: ind.indentId });
@@ -1959,21 +1959,33 @@
     window.print();
   }
   async function printIndentBills(indents) {
-    if(!indents.length || state.printing || state.user?.role!=="admin") return;
+    if(!indents.length||state.printing||!["admin","supplier"].includes(state.user?.role))return;
     state.printing=true;
-    const printingUser=state.user.userId;
-    let signature="";
-    try {
-      if(indents.some(ind=>ind.adminId===printingUser)) {
-        try {const r=await apiPost("getAdminSignature");signature=r.data?.dataUrl||"";}
-        catch(e){toast("Signature not loaded. A blank signature line will be printed.","warning");}
+    const printingUser=state.user.userId,printingToken=state.token;
+    const active=()=>state.token===printingToken&&state.user?.userId===printingUser;
+    try{
+      // Server resolves the original issuer from each authorized indent ID.
+      // Never use the current viewer's signature for an indent created by another admin.
+      const ids=[...new Set(indents.map(i=>i.indentId))],authorized=[],signatureMap=new Map();
+      let unavailable=false;
+      for(let offset=0;offset<ids.length;offset+=5){
+        const batch=ids.slice(offset,offset+5);
+        const r=await apiPost("getIndentSignatures",{indentIds:batch});
+        if(!active())return;
+        if(!r.success||!Array.isArray(r.data?.indents)||!Array.isArray(r.data?.signatures)||r.data.indents.length!==batch.length||batch.some(id=>!r.data.indents.some(i=>i.indentId===id)))throw new Error(r.message||"Could not verify indent signatures.");
+        // Keep original print order, using up-to-date authorized indent metadata.
+        batch.forEach(id=>authorized.push(r.data.indents.find(i=>i.indentId===id)));
+        r.data.signatures.forEach(sig=>{
+          if(sig.unavailable)unavailable=true;
+          if(typeof sig.dataUrl==="string"&&/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(sig.dataUrl))r.data.indents.filter(i=>i.adminId===sig.adminId).forEach(i=>signatureMap.set(i.indentId,sig.dataUrl));
+        });
       }
-      if(state.user?.userId!==printingUser) return;
-      if(!/^data:image\/(jpeg|png|webp);base64,/.test(signature)) signature="";
-      // Use the original issuer's registered name/designation stored with each indent.
-      // For legacy records, only fall back to the signed-in profile if it is the same issuer.
-      const issuerName=ind=>String(ind.adminName||(ind.adminId===printingUser?state.user.fullName||state.user.name:"")||"Vraj Creation").trim();
-      const issuerDesignation=ind=>String(ind.adminDesignation||(ind.adminId===printingUser?state.user.designation:"")||"").trim();
+      if(!active())return;
+      if(unavailable)toast("One or more saved signatures could not be loaded. Their signature lines will be blank.","warning");
+      const issuerName=ind=>String(ind.adminName||"Vraj Creation").trim();
+      const issuerDesignation=ind=>String(ind.adminDesignation||"").trim();
+      const signature=ind=>signatureMap.get(ind.indentId)||"";
+      indents=authorized;
       const html = indents.map(ind => `
       <div class="a4-page branded-print-page">
         <img class="print-watermark" src="${REPORT_LOGO_FALLBACK}" alt="" aria-hidden="true" />
@@ -2018,7 +2030,7 @@
         </div>
         <div class="pdf-signature-row">
           <div class="pdf-signature">
-            ${signature && ind.adminId===printingUser ? `<img class="pdf-signature-image" src="${esc(signature)}" alt="Admin signature" />` : '<div class="pdf-signature-space"></div>'}
+            ${signature(ind) ? `<img class="pdf-signature-image" src="${esc(signature(ind))}" alt="Admin signature" />` : '<div class="pdf-signature-space"></div>'}
             <div class="pdf-signature-line"></div>
             <strong style="max-width:100%;overflow-wrap:anywhere;">${esc(issuerName(ind))}</strong>
             ${issuerDesignation(ind)?`<span style="max-width:100%;overflow-wrap:anywhere;">${esc(issuerDesignation(ind))}</span>`:""}
@@ -2031,8 +2043,8 @@
     `).join("");
       $("#print-area").innerHTML = html;
       await Promise.allSettled($$("#print-area img").map(img=>img.decode()));
-      if(state.user?.userId===printingUser) window.print();
-    } finally {state.printing=false;}
+      if(active())window.print();
+    } catch(e){if(active())toast(e.message||"Could not load indent signatures.","error");} finally {state.printing=false;}
   }
 
   window._vcLightbox = openLightbox;
